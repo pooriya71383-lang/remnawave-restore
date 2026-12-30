@@ -1,0 +1,10 @@
+*
+!/.gitignore
+!/.gitattributes
+!/install.py
+!/recover.py
+!/README.md
+!/test_restore.py
+!/.github/
+!/.github/workflows/
+!/.github/workflows/tests.yml
