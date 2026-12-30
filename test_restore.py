@@ -60,3 +60,17 @@ class Checks(unittest.TestCase):
             install.setup()
             self.assertEqual(call.call_count,2)
             self.assertTrue(all(c.args[0]=='docker' for c in call.call_args_list))
+    
+    def test_poori(self):
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            install.menu()
+            menu = out.getvalue()
+        self.assertIn("poori", menu)
+        self.assertTrue(menu.isascii())
+        self.assertNotIn(chr(27), menu)
+
+    def test_theme(self):
+        with patch("sys.stdout.isatty",return_value=True), patch.dict("os.environ",{"TERM":"xterm"},clear=True):
+            self.assertIn("93;40m", install.paint("test"))
+            self.assertIn("30;103m", install.paint("test",True))
+            self.assertTrue(install.paint("test").endswith(chr(27)+"[0m"))

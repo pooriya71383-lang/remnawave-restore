@@ -1,13 +1,15 @@
-# Remnawave Restore | بازیابی پنل رمنا
+# poori | Remnawave Restore
 
-نصاب تعاملی فارسی برای بازیابی یک بکاپ ZIP سازگار روی سرور لینوکسی. پروژه مستقل است. نصب از صفر بدون بکاپ را انجام نمی‌دهد.
+نصاب تعاملی فینگلیش با تم زرد و مشکی برای بازیابی یک بکاپ ZIP سازگار روی سرور لینوکسی. پروژه مستقل است. نصب از صفر بدون بکاپ را انجام نمی‌دهد.
+
+برای پیش‌نمایش منو بدون نصب از `python3 -I poori.py --preview` استفاده کن. برای خاموش کردن رنگ‌ها متغیر `NO_COLOR=1` را تنظیم کن. دستور قدیمی `install.py` همچنان کار می‌کند.
 
 ## اجرای تک‌خطی روی Ubuntu 24.04 با root
 
 بکاپ را خارج از مخزن و در مسیر خصوصی قرار بده. این دستور نسخه جاری را در پوشه تازه‌ای در مسیر root دریافت و منوی نصب را اجرا می‌کند. مسیر بکاپ را در منو وارد کن.
 
 ```bash
-apt-get update && apt-get install -y git python3 ca-certificates iproute2 && d=$(mktemp -d /root/rw.XXXXXXXX) && git clone -q --depth 1 https://github.com/pooriya71383-lang/remnawave-restore.git "$d" && python3 -I "$d/install.py"
+apt-get update && apt-get install -y git python3 ca-certificates iproute2 && d=$(mktemp -d /root/rw.XXXXXXXX) && git clone -q --depth 1 https://github.com/pooriya71383-lang/remnawave-restore.git "$d" && python3 -I "$d/poori.py"
 ```
 
 ## روش مرحله‌به‌مرحله
@@ -41,13 +43,14 @@ git clone https://github.com/pooriya71383-lang/remnawave-restore.git
 ```bash
 chmod 600 /root/restore/backup.zip
 cd /root/remnawave-restore
-python3 -I install.py
+python3 -I poori.py
 ```
 
 ## راهنمای منو
 
 | گزینه | کار |
 |---|---|
+| ۰ | خروج |
 | ۱ | کنترل ساختار بکاپ و نمایش تعدادها بدون نصب |
 | ۲ | تست با نودهای خاموش، شبکه داخلی و HTTPS محدود به IP |
 | ۳ | آماده‌سازی جایگزین اصلی روی سرور خالی بدون انتشار وب |

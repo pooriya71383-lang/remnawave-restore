@@ -14,7 +14,7 @@ def require(ok,msg):
     if not ok: raise ValueError(msg)
 def run(*cmd,data=None,quiet=False):
     p=subprocess.run(cmd,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE if quiet else None,check=False)
-    if p.returncode: raise ValueError('Failed: '+' '.join(cmd[:3])+' (exit '+str(p.returncode)+')')
+    if p.returncode: raise ValueError('Khata: '+' '.join(cmd[:3])+' (exit '+str(p.returncode)+')')
     return p.stdout.decode().strip()
 def compose(*args,**kw):
     return run('docker','compose','-p','rwrecover','-f',str(ROOT/'stack.json'),*args,**kw)
@@ -35,38 +35,38 @@ def env(z,name):
 def read_backup(path):
     with zipfile.ZipFile(path) as z:
         dumps=[n for n in z.namelist() if re.fullmatch(r"root/[^/]+[.]sql",n)]
-        require(len(dumps)==1,'Expected one SQL dump under root/')
+        require(len(dumps)==1,'Faghat yek file SQL dar root/ lazeme')
         DB=dumps[0]
         for n in [DB,BASE+'.env',BASE+'subscription/.env']:
-            require(z.namelist().count(n)==1 and z.getinfo(n).file_size<512*1024**2,'Missing, duplicate or oversized member: '+n)
+            require(z.namelist().count(n)==1 and z.getinfo(n).file_size<512*1024**2,'File peyda nashod, tekrari ya bozorg ast: '+n)
         e=env(z,'.env'); sub=env(z,'subscription/.env')
         raw=z.read(DB)
-    require(e.get('APP_SECRET') and sub.get('REMNAWAVE_API_TOKEN'),'Missing secret or subscription token')
+    require(e.get('APP_SECRET') and sub.get('REMNAWAVE_API_TOKEN'),'Kelid ya token-e eshterak peyda nashod')
     s=raw.decode()
-    require('Dumped from database version 17.' in s[:500] and not re.search(r'^(CREATE DATABASE|\\connect|\\!|\\i )',s,re.M),'Unexpected dump format')
+    require('Dumped from database version 17.' in s[:500] and not re.search(r'^(CREATE DATABASE|\\connect|\\!|\\i )',s,re.M),'Format-e dump dorost nist')
     counts={}; enabled=[]
     for t in ['users','admin','nodes','remnawave_settings','_prisma_migrations']:
         key='COPY public.'+t+' ('
-        require(s.count(key)==1,'Unknown schema: '+t)
+        require(s.count(key)==1,'Sakhtar nashenakhte: '+t)
         block=s.split(key,1)[1].split('\n\\.\n',1)
-        require(len(block)==2,'Truncated COPY')
+        require(len(block)==2,'COPY naghes ast')
         head,*rows=block[0].split('\n')
         counts[t]=len(rows)
         if t=='nodes':
             cols=head.split(')')[0].split(', ')
             for row in rows:
                 d=dict(zip(cols,row.split('\t')))
-                require(d['is_disabled'] in ('t','f'),'Unexpected node flag')
+                require(d['is_disabled'] in ('t','f'),'Vaziyat-e nod motabar nist')
                 if d['is_disabled']=='f': enabled.append(str(uuid.UUID(d['uuid'])))
-    require(counts['admin'] and counts['remnawave_settings']==1 and counts['_prisma_migrations']==132,'Version mismatch or missing administrator')
-    print('Backup:',counts,'originally enabled:',len(enabled),flush=True)
+    require(counts['admin'] and counts['remnawave_settings']==1 and counts['_prisma_migrations']==132,'Noskhe sazgar nist ya admin vojood nadare')
+    print('Backup:',counts,'nod-haye faal dar backup:',len(enabled),flush=True)
     return raw,e,sub,counts,enabled
 def domain(d):
-    require(d and len(d)<254 and re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}',d),'Use a plain DNS hostname')
+    require(d and len(d)<254 and re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}',d),'Domain ro bedoone protocol vared kon')
     return d
 def dns(d,ip):
     ips={x[4][0] for x in socket.getaddrinfo(d,443,0,socket.SOCK_STREAM)}
-    require(ips=={ip},'DNS mismatch for '+d+' : '+str(ips))
+    require(ips=={ip},'DNS motabegh nist: '+d+' : '+str(ips))
 def mkstack(m,live=False,public=False):
     def svc(img,nets):
         return dict(image=img,networks=nets,restart='unless-stopped',logging={'driver':'local'})
@@ -99,26 +99,26 @@ def config(m,live=False,public=False):
     compose('config','-q')
 def write_env(name,d):
     for v in d.values():
-        require(not any(x in v for x in "'\r\n\0"),'Unsupported value in '+name)
+        require(not any(x in v for x in "'\r\n\0"),'Meghdar-e namotabar dar '+name)
     save(name,''.join(k+"='"+v+"'\n" for k,v in d.items()))
 def database_check(m,offline=True):
     counts=m['counts']
     for t in ['admin','users','nodes']:
         actual=int(sql('SELECT count(*) FROM public.'+t+';'))
-        if offline: require(actual==counts[t],'Count mismatch: '+t)
+        if offline: require(actual==counts[t],'Tedad motabegh nist: '+t)
         else: print(t,actual)
     state=sql('SELECT count(*), count(*) FILTER(WHERE is_disabled),count(*) FILTER(WHERE is_connected OR is_connecting) FROM nodes;')
-    print('nodes | disabled | connected or connecting:',state)
-    if offline: require(state==f"{counts['nodes']}|{counts['nodes']}|0",'Unexpected node state')
+    print('tedad-e nod | gheyr-e faal | motasel ya dar hale etesal:',state)
+    if offline: require(state==f"{counts['nodes']}|{counts['nodes']}|0",'Vaziyat-e nod-ha dorost nist')
     d=m['domain']
-    require(sql("SELECT passkey_settings->>'rpId',passkey_settings->>'origin',oauth2_settings#>>'{telegram,frontendDomain}' FROM remnawave_settings;")==d+'|https://'+d+'|'+d,'Domain mismatch')
+    require(sql("SELECT passkey_settings->>'rpId',passkey_settings->>'origin',oauth2_settings#>>'{telegram,frontendDomain}' FROM remnawave_settings;")==d+'|https://'+d+'|'+d,'Domain yeki nist')
 def wait_panel():
     for _ in range(45):
         try:
             compose('exec','-T','remnawave','node','-e',"""fetch('http://127.0.0.1:3000/api/auth/status',{headers:{'X-Forwarded-Proto':'https','X-Forwarded-For':'127.0.0.1'}}).then(r=>r.json()).then(j=>process.exit(j.response.isLoginAllowed && j.response.authentication.password.enabled ? 0:1)).catch(()=>process.exit(1))""",quiet=True)
             return
         except ValueError: time.sleep(2)
-    raise ValueError('Panel not ready or password login unavailable. Inspect local logs.')
+    raise ValueError('Panel amade nist ya vorood ba ramz faal nist. Log ro bebin.')
 def verify(m):
     for _ in range(24):
         try:
@@ -129,42 +129,42 @@ def verify(m):
                         try: urlopen('https://'+m['sub']+'/',timeout=5).close()
                         except HTTPError as exc:
                             if exc.code not in (403,404): raise
-                    print('Verified HTTPS:',url);return
+                    print('HTTPS doroste:',url);return
         except (URLError,TimeoutError): pass
         time.sleep(3)
-    raise ValueError('HTTPS check failed; check DNS, firewall and proxy logs. Services left in place.')
+    raise ValueError('HTTPS taeed nashod. DNS, firewall va log-e proxy ro check kon. Servis-ha hazf nashodan.')
 def record(m,phase):
     m['phase']=phase
     save('state.json',json.dumps(m,indent=2))
 def start(a):
     path=Path(a.zip)
-    require(path.stat().st_size<=512*1024**2,'ZIP exceeds 512 MiB')
+    require(path.stat().st_size<=512*1024**2,'ZIP az 512 MiB bozorgtare')
     import io
     content=path.read_bytes()
     digest=hashlib.sha256(content).hexdigest()
     print('SHA256:',digest)
     raw,e,sub,counts,enabled=read_backup(io.BytesIO(content))
     if a.action=='check':return
-    require(a.sha256.lower()==digest,'Supply trusted --sha256 from your PC')
-    require(not ROOT.exists() and not ROOT.is_symlink(),'Existing recovery directory; use status. Never overwrite.')
+    require(a.sha256.lower()==digest,'SHA256 file-e asli ro az computeret vared kon')
+    require(not ROOT.exists() and not ROOT.is_symlink(),'Pooshe-ye ghabli mojood ast. Gozine 4 ro bezan.')
     ip=str(ipaddress.IPv4Address(a.ip))
     d=domain(a.domain)
     prod=a.action=='stage'
     sd=domain(a.sub) if prod else ''
-    require(d!=sd,'Separate domains required')
+    require(d!=sd,'Do domain-e joda lazeme')
     if not prod:
-        require(d not in [e.get('PANEL_DOMAIN'),e.get('FRONT_END_DOMAIN'),e.get('SUB_PUBLIC_DOMAIN')],'Production domain rejected')
+        require(d not in [e.get('PANEL_DOMAIN'),e.get('FRONT_END_DOMAIN'),e.get('SUB_PUBLIC_DOMAIN')],'Domain-e asli baraye test mojaz nist')
         dns(d,ip)
     allow=str(ipaddress.IPv4Address(a.allow)) if not prod else ''
     if not prod and a.shared_test:
         require(not run('docker','ps','-aq','--filter','label=com.docker.compose.project=rwrecover')
                 and not run('docker','ps','-aq','--filter','name=rwrecover')
-                and not run('docker','network','ls','-q','--filter','name=rwrecover'),'Recovery project exists')
+                and not run('docker','network','ls','-q','--filter','name=rwrecover'),'Proje az ghabl vojood dare')
     else:
-        require(not run('docker','ps','-aq'),'Use a clean Docker server')
-    require(not run('docker','volume','ls','-q','--filter','name=rwrecover'),'Recovery volume exists')
-    require(not run('ss','-Hlnt','sport = :80 or sport = :443'),'Ports 80/443 required')
-    require(shutil.disk_usage('/opt').free>5*1024**3,'Need 5 GiB free')
+        require(not run('docker','ps','-aq'),'Az server-e khali estefade kon')
+    require(not run('docker','volume','ls','-q','--filter','name=rwrecover'),'Volume az ghabl vojood dare')
+    require(not run('ss','-Hlnt','sport = :80 or sport = :443'),'Port-haye 80 va 443 bayad azad bashan')
+    require(shutil.disk_usage('/opt').free>5*1024**3,'5 GiB fazaye khali lazeme')
     run('docker','compose','version')
     m=dict(domain=d,ip=ip,sub=sd,mode=a.action,counts=counts,enabled=enabled,allow=allow,sha256=digest)
     for img in [PANEL,'postgres:17','valkey/valkey:8.0.2-alpine','caddy:2-alpine']+([SUB] if prod else []):
@@ -184,7 +184,7 @@ def start(a):
     compose('up','-d','--wait','db','cache')
     # Only import a trusted pg_dump, inside a fresh isolated database.
     compose('exec','-T','db','psql','-X','-q','-1','-f','-','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres',data=raw,quiet=True)
-    require(sql("SELECT password_settings->>'enabled' FROM remnawave_settings;")=='true','Password login is disabled in this backup')
+    require(sql("SELECT password_settings->>'enabled' FROM remnawave_settings;")=='true','Vorood ba ramz dar backup gheyr-e faal ast')
     sql("""BEGIN;
     UPDATE nodes SET is_disabled=true,is_connected=false,is_connecting=false;
     UPDATE remnawave_settings SET
@@ -200,7 +200,7 @@ def start(a):
         config(m,public=True)
         compose('up','-d','proxy')
         verify(m)
-    else: print('Staged. No public ports. Stop and fence the old panel before cutover.')
+    else: print('Panel amade ast. Port-e omoomi baz nist. Ghabl az enteghal, panel ghabli ro khamoosh kon.')
 def main():
     os.umask(0o077)
     p=argparse.ArgumentParser(description=__doc__)
@@ -213,9 +213,9 @@ def main():
             for k in ['domain','ip','sha256','allow' if name=='test' else 'sub']:x.add_argument('--'+k,required=True)
     a=p.parse_args()
     if a.action!='check':
-        require(os.name=='posix' and os.geteuid()==0,'Linux root required')
-        require(not any(os.environ.get(k) for k in ['DOCKER_HOST','DOCKER_CONTEXT','COMPOSE_FILE','COMPOSE_PROFILES']),'Remove Docker overrides')
-        require(run('docker','context','show')=='default','Local Docker default required')
+        require(os.name=='posix' and os.geteuid()==0,'Dastresi root lazeme')
+        require(not any(os.environ.get(k) for k in ['DOCKER_HOST','DOCKER_CONTEXT','COMPOSE_FILE','COMPOSE_PROFILES']),'Tanzimat-e ezafi Docker ro bardar')
+        require(run('docker','context','show')=='default','Docker bayad local va default bashe')
         import fcntl
         lock=open('/run/rw-recovery.lock','w')
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -224,24 +224,24 @@ def main():
     print(m['phase'],m['domain'])
     if a.action=='stop':
         compose('stop')
-        print('Stopped. Data retained.');return
+        print('Servis-ha motavaqef shodan. Data pak nashod.');return
     if a.action=='status':
         print(compose('ps','-a'))
         database_check(m,m['phase'] in ['staged','test']);return
     if a.action=='verify':
-        require(m['phase'] in ['test','live'],'No public site yet')
+        require(m['phase'] in ['test','live'],'Site hanooz montasher nashode')
         wait_panel();database_check(m,m['phase']=='test');verify(m);return
-    require(m['mode']=='stage' and m['phase']=='staged','Only a staged production installation can activate')
+    require(m['mode']=='stage' and m['phase']=='staged','Faghat panel asli dar marhale staged ghabele faal saziye')
     for d in [m['domain'],m['sub']]:dns(d,m['ip'])
     database_check(m);wait_panel()
-    print('Old controller MUST be powered off or fenced. Stale data can overwrite node users.')
-    require(input('Type OLD-OFF '+m['domain']+' to publish and enable '+str(len(m['enabled']))+' nodes: ')=='OLD-OFF '+m['domain'],'Cancelled')
+    print('HATMAN panel ghabli ro khamoosh kon. Backup ghadimi mitone data-ye karbarha ro avaz kone.')
+    require(input('Baraye taeed benevis OLD-OFF '+m['domain']+' | Enteghal va faal kardan-e '+str(len(m['enabled']))+' nod > ')=='OLD-OFF '+m['domain'],'Laghv shod.')
     record(m,'switching')
     try:
         compose('stop','remnawave')
         ids=','.join("'"+str(uuid.UUID(x))+"'" for x in m['enabled'])
         if ids:
-            require(sql('BEGIN; UPDATE nodes SET is_disabled=false WHERE uuid IN ('+ids+'); SELECT count(*) FROM nodes WHERE NOT is_disabled; COMMIT;')==str(len(m['enabled'])),'Node list mismatch')
+            require(sql('BEGIN; UPDATE nodes SET is_disabled=false WHERE uuid IN ('+ids+'); SELECT count(*) FROM nodes WHERE NOT is_disabled; COMMIT;')==str(len(m['enabled'])),'Liste nod-ha motabegh nist')
         config(m,live=True,public=True)
         compose('up','-d','remnawave')
         wait_panel()
@@ -252,7 +252,7 @@ def main():
         raise
     database_check(m,False)
     verify(m)
-    print('Check node reachability and a real subscription before declaring success.')
+    print('Etesal-e nod-ha va yek eshterak-e vaghei ro check kon.')
 if __name__=='__main__':
     try:main()
     except (ValueError,OSError,KeyError,zipfile.BadZipFile,EOFError) as err:
