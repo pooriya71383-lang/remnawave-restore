@@ -106,3 +106,28 @@ class Checks(unittest.TestCase):
                 self.assertIn("panel.example.com",(root/"Caddyfile").read_text())
                 with self.assertRaises(ValueError):
                     recover.start(args)
+
+    def test_choice(self):
+        with patch("builtins.input",side_effect=["", "2"]):
+            self.assertEqual(install.choose(),"2")
+
+    def test_new_panel(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from pathlib import Path
+        import json
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)/"data"
+            args=SimpleNamespace(action="fresh",domain="panel.example.com",ip="192.0.2.1",allow="192.0.2.2")
+            with (patch.object(recover,"ROOT",root),patch.object(recover,"dns"),
+                  patch.object(recover,"run",return_value=""),
+                  patch.object(recover.shutil,"disk_usage",return_value=SimpleNamespace(free=10**11)),
+                  patch.object(recover,"compose"),patch.object(recover,"sql") as sql,
+                  patch.object(recover,"wait_panel"),patch.object(recover,"verify")):
+                recover.start(args)
+                sql.assert_not_called()
+                state=json.loads((root/"state.json").read_text())
+                self.assertEqual(state["phase"],"registration")
+                self.assertIn("remote_ip 192.0.2.2",(root/"Caddyfile").read_text())
+                recover.config(state,live=True,public=True)
+                self.assertNotIn("remote_ip",(root/"Caddyfile").read_text())

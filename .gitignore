@@ -9,3 +9,4 @@
 !/.github/workflows/
 !/.github/workflows/tests.yml
 !/poori.py
+!/poori.sh

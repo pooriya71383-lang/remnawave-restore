@@ -90,6 +90,8 @@ def mkstack(m,live=False,public=False):
 def config(m,live=False,public=False):
     if public:
         rules='    @subs path /api/sub /api/sub/*\n    respond @subs 404\n' if not live else ''
+        if m.get('mode')=='fresh' and not live:
+            rules='    @outside not remote_ip '+m['allow']+' '+m['ip']+'\n    respond @outside 403\n'
         def site(d,target,rules=''):
             return d+' {\n'+rules+'    reverse_proxy '+target+' {\n        header_up X-Real-IP {remote_host}\n    }\n}\n'
         save('Caddyfile',site(m['domain'],'remnawave:3000',rules)+(site(m['sub'],'subscription:3010') if live and m.get('sub') else ''))
@@ -100,6 +102,9 @@ def write_env(name,d):
         require(not any(x in v for x in "'\r\n\0"),'Meghdar-e namotabar dar '+name)
     save(name,''.join(k+"='"+v+"'\n" for k,v in d.items()))
 def database_check(m,offline=True):
+    if m.get('mode')=='fresh':
+        print('Tedad-e admin:',sql('SELECT count(*) FROM admin;'))
+        return
     counts=m['counts']
     for t in ['admin','users','nodes']:
         actual=int(sql('SELECT count(*) FROM public.'+t+';'))
@@ -110,17 +115,17 @@ def database_check(m,offline=True):
     if offline: require(state==f"{counts['nodes']}|{counts['nodes']}|0",'Vaziyat-e nod-ha dorost nist')
     d=m['domain']
     require(sql("SELECT passkey_settings->>'rpId',passkey_settings->>'origin',oauth2_settings#>>'{telegram,frontendDomain}' FROM remnawave_settings;")==d+'|https://'+d+'|'+d,'Domain yeki nist')
-def wait_panel():
+def wait_panel(fresh=False):
     for _ in range(45):
         try:
-            compose('exec','-T','remnawave','node','-e',"""fetch('http://127.0.0.1:3000/api/auth/status',{headers:{'X-Forwarded-Proto':'https','X-Forwarded-For':'127.0.0.1'}}).then(r=>r.json()).then(j=>process.exit(j.response.isLoginAllowed && j.response.authentication.password.enabled ? 0:1)).catch(()=>process.exit(1))""",quiet=True)
+            compose('exec','-T','remnawave','node','-e',"""fetch('http://127.0.0.1:3000/api/auth/status',{headers:{'X-Forwarded-Proto':'https','X-Forwarded-For':'127.0.0.1'}}).then(r=>r.json()).then(j=>process.exit((j.response.isLoginAllowed && j.response.authentication.password.enabled) || (process.argv[1]==='fresh' && j.response.isRegisterAllowed) ? 0:1)).catch(()=>process.exit(1))""","fresh" if fresh else "login",quiet=True)
             return
         except ValueError: time.sleep(2)
     raise ValueError('Panel amade nist ya vorood ba ramz faal nist. Log ro bebin.')
 def verify(m):
     for _ in range(24):
         try:
-            url='https://'+m['domain']+'/auth/login'
+            url='https://'+m['domain']+('/' if m.get('mode')=='fresh' else '/auth/login')
             with urlopen(url,timeout=5) as r:
                 if r.status==200 and r.url==url:
                     if m['phase']=='live' and m.get('sub'):
@@ -135,19 +140,29 @@ def record(m,phase):
     m['phase']=phase
     save('state.json',json.dumps(m,indent=2))
 def start(a):
-    path=Path(a.zip)
-    require(path.stat().st_size<=512*1024**2,'ZIP az 512 MiB bozorgtare')
-    import io
-    content=path.read_bytes()
-    digest=hashlib.sha256(content).hexdigest()
-    print('SHA256:',digest)
-    if a.action!='check':require(a.sha256.lower()==digest,'SHA256 yeki nist')
-    raw,e,sub,counts,enabled=read_backup(io.BytesIO(content))
-    if a.action=='check':return
+    fresh=a.action=='fresh'
+    if fresh:
+        e=dict(APP_SECRET=secrets.token_hex(64),METRICS_PORT='3001',
+               IS_TELEGRAM_NOTIFICATIONS_ENABLED='false',WEBHOOK_ENABLED='false',
+               BANDWIDTH_USAGE_NOTIFICATIONS_ENABLED='false',BANDWIDTH_USAGE_NOTIFICATIONS_THRESHOLD='[60,80]',
+               NOT_CONNECTED_USERS_NOTIFICATIONS_ENABLED='false',NOT_CONNECTED_USERS_NOTIFICATIONS_AFTER_HOURS='[6,24,48]',
+               EXPIRATION_NOTIFICATIONS_ENABLED='false',EXPIRATION_NOTIFICATIONS='[-72,-48,-24,24]',
+               EXPORT_TO_STREAM_ENABLED='false',EXPORT_TO_STREAM_MAXLEN='3000')
+        sub,counts,enabled,digest={},{},[],''
+    else:
+        path=Path(a.zip)
+        require(path.stat().st_size<=512*1024**2,'ZIP az 512 MiB bozorgtare')
+        import io
+        content=path.read_bytes()
+        digest=hashlib.sha256(content).hexdigest()
+        print('SHA256:',digest)
+        if a.action!='check':require(a.sha256.lower()==digest,'SHA256 yeki nist')
+        raw,e,sub,counts,enabled=read_backup(io.BytesIO(content))
+        if a.action=='check':return
     require(not ROOT.exists() and not ROOT.is_symlink(),'Pooshe-ye ghabli mojood ast. Az status estefade kon.')
     ip=str(ipaddress.IPv4Address(a.ip))
     d=domain(a.domain)
-    sd=domain(a.sub) if a.sub else ''
+    sd=domain(a.sub) if not fresh and a.sub else ''
     require(d!=sd,'Do domain-e joda lazeme')
     require(not sd or sub.get('REMNAWAVE_API_TOKEN'),'Token-e eshterak dar backup nist')
     dns(d,ip)
@@ -157,6 +172,7 @@ def start(a):
     require(shutil.disk_usage('/opt').free>5*1024**3,'5 GiB fazaye khali lazeme')
     run('docker','compose','version')
     m=dict(domain=d,ip=ip,sub=sd,mode=a.action,counts=counts,enabled=enabled,sha256=digest)
+    if fresh:m['allow']=str(ipaddress.IPv4Address(a.allow))
     for img in [PANEL,'postgres:17','valkey/valkey:8.0.2-alpine','caddy:2-alpine']+([SUB] if sd else []):
         print('  Daryaft:',img,flush=True)
         run('docker','pull',img)
@@ -174,6 +190,14 @@ def start(a):
     print("  Bazyaabi database...",flush=True)
     config(m)
     compose('up','-d','--wait','db','cache')
+    if fresh:
+        compose('up','-d','remnawave')
+        wait_panel(True)
+        config(m,public=True)
+        compose('up','-d','proxy')
+        record(m,'registration')
+        verify(m)
+        return
     # Only import a trusted pg_dump, inside a fresh isolated database.
     compose('exec','-T','db','psql','-X','-q','-1','-f','-','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres',data=raw,quiet=True)
     require(sql("SELECT password_settings->>'enabled' FROM remnawave_settings;")=='true','Vorood ba ramz dar backup gheyr-e faal ast')
@@ -195,9 +219,11 @@ def main():
     os.umask(0o077)
     p=argparse.ArgumentParser(description=__doc__)
     sp=p.add_subparsers(dest='action',required=True)
-    for name in ['check','install','activate','status','stop','verify']:
+    for name in ['fresh','publish','check','install','activate','status','stop','verify']:
         x=sp.add_parser(name)
         if name in ['check','install']:x.add_argument('zip')
+        if name=='fresh':
+            for k in ['domain','ip','allow']:x.add_argument('--'+k,required=True)
         if name=='install':
             x.add_argument('--sub',default='')
             for k in ['domain','ip','sha256']:x.add_argument('--'+k,required=True)
@@ -209,7 +235,7 @@ def main():
         import fcntl
         lock=open('/run/rw-recovery.lock','w')
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    if a.action in ['check','install']:return start(a)
+    if a.action in ['fresh','check','install']:return start(a)
     m=json.loads((ROOT/'state.json').read_text())
     print(m['phase'],m['domain'])
     if a.action=='stop':
@@ -218,9 +244,21 @@ def main():
     if a.action=='status':
         print(compose('ps','-a'))
         database_check(m,m['phase']!='live');return
+    if a.action=='publish':
+        require(m['mode']=='fresh' and m['phase']=='registration','Faghat baraye nasb az sefr')
+        require(int(sql('SELECT count(*) FROM admin;'))>0,'Avval admin ro besaz')
+        wait_panel()
+        require(input('Baraye dastresi omoomi be '+m['domain']+' benevis PUBLIC > ')=='PUBLIC','Laghv shod.')
+        config(m,live=True,public=True)
+        compose('up','-d','remnawave')
+        wait_panel()
+        compose('up','-d','--force-recreate','--no-deps','proxy')
+        record(m,'live')
+        verify(m)
+        return
     if a.action=='verify':
-        require(m['phase'] in ['installed','live'],'Site hanooz montasher nashode')
-        wait_panel();database_check(m,m['phase']=='installed');verify(m);return
+        require(m['phase'] in ['registration','installed','live'],'Site hanooz montasher nashode')
+        wait_panel(m['phase']=='registration');database_check(m,m['phase']=='installed');verify(m);return
     require(m['mode']=='install' and m['phase']=='installed','Faghat panel nasb shode ghabele faal saziye')
     for d in filter(None,[m['domain'],m['sub']]):dns(d,m['ip'])
     database_check(m);wait_panel();verify(m)
