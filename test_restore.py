@@ -42,7 +42,7 @@ class Checks(unittest.TestCase):
             self.assertEqual('proxy' in cfg['services'],public)
 
     def test_live(self):
-        cfg = recover.mkstack({},True,True)
+        cfg = recover.mkstack({"sub":"sub.example.com"},True,True)
         self.assertIn('outbound',cfg['services']['remnawave']['networks'])
         self.assertIn('subscription',cfg['services'])
 
@@ -66,6 +66,7 @@ class Checks(unittest.TestCase):
             install.menu()
             menu = out.getvalue()
         self.assertIn("poori", menu)
+        self.assertNotIn("test",menu.lower())
         self.assertTrue(menu.isascii())
         self.assertNotIn(chr(27), menu)
 
@@ -74,3 +75,34 @@ class Checks(unittest.TestCase):
             self.assertIn("93;40m", install.paint("test"))
             self.assertIn("30;103m", install.paint("test",True))
             self.assertTrue(install.paint("test").endswith(chr(27)+"[0m"))
+
+    def test_panel_only(self):
+        self.assertNotIn("subscription",recover.mkstack({},True,True)["services"])
+
+    def test_install(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from pathlib import Path
+        import hashlib, json
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)/"data"
+            path=Path(tmp)/"backup.zip"
+            path.write_bytes(fixture().getvalue())
+            args=SimpleNamespace(zip=path,action="install",sub="",domain="panel.example.com",
+                ip="192.0.2.1",sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            with (patch.object(recover,"ROOT",root),patch.object(recover,"dns"),
+                  patch.object(recover,"run",return_value=""),
+                  patch.object(recover.shutil,"disk_usage",return_value=SimpleNamespace(free=10**11)),
+                  patch.object(recover,"compose") as compose,patch.object(recover,"sql",return_value="true") as sql,
+                  patch.object(recover,"database_check"),patch.object(recover,"wait_panel"),
+                  patch.object(recover,"verify") as verify):
+                recover.start(args)
+                verify.assert_called_once()
+                self.assertIn("is_disabled=true",sql.call_args.args[0])
+                self.assertEqual(json.loads((root/"state.json").read_text())["phase"],"installed")
+                stack=json.loads((root/"stack.json").read_text())
+                self.assertIn("proxy",stack["services"])
+                self.assertEqual(stack["services"]["remnawave"]["networks"],["private"])
+                self.assertIn("panel.example.com",(root/"Caddyfile").read_text())
+                with self.assertRaises(ValueError):
+                    recover.start(args)

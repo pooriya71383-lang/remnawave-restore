@@ -37,11 +37,11 @@ def read_backup(path):
         dumps=[n for n in z.namelist() if re.fullmatch(r"root/[^/]+[.]sql",n)]
         require(len(dumps)==1,'Faghat yek file SQL dar root/ lazeme')
         DB=dumps[0]
-        for n in [DB,BASE+'.env',BASE+'subscription/.env']:
+        for n in [DB,BASE+'.env']+([BASE+'subscription/.env'] if BASE+'subscription/.env' in z.namelist() else []):
             require(z.namelist().count(n)==1 and z.getinfo(n).file_size<512*1024**2,'File peyda nashod, tekrari ya bozorg ast: '+n)
-        e=env(z,'.env'); sub=env(z,'subscription/.env')
+        e=env(z,'.env'); sub=env(z,'subscription/.env') if BASE+'subscription/.env' in z.namelist() else {}
         raw=z.read(DB)
-    require(e.get('APP_SECRET') and sub.get('REMNAWAVE_API_TOKEN'),'Kelid ya token-e eshterak peyda nashod')
+    require(e.get('APP_SECRET'),'APP_SECRET peyda nashod')
     s=raw.decode()
     require('Dumped from database version 17.' in s[:500] and not re.search(r'^(CREATE DATABASE|\\connect|\\!|\\i )',s,re.M),'Format-e dump dorost nist')
     counts={}; enabled=[]
@@ -78,7 +78,7 @@ def mkstack(m,live=False,public=False):
     panel=svc(PANEL,['private','outbound'] if live else ['private'])
     panel.update(env_file=['panel.env'],depends_on={k:{'condition':'service_healthy'} for k in services})
     services['remnawave']=panel
-    if live:
+    if live and m.get('sub'):
         sub=svc(SUB,['private'])
         sub.update(env_file=['sub.env'],depends_on=['remnawave'])
         services['subscription']=sub
@@ -89,12 +89,10 @@ def mkstack(m,live=False,public=False):
     return dict(services=services,networks={'private':{'internal':True},'edge':{},'outbound':{}},volumes={'database':{},'tls':{},'config':{}})
 def config(m,live=False,public=False):
     if public:
-        rules=''
-        if not live:
-            rules='    @outside not remote_ip '+m['allow']+' '+m['ip']+'\n    respond @outside 403\n    @subs path /api/sub /api/sub/*\n    respond @subs 404\n'
+        rules='    @subs path /api/sub /api/sub/*\n    respond @subs 404\n' if not live else ''
         def site(d,target,rules=''):
             return d+' {\n'+rules+'    reverse_proxy '+target+' {\n        header_up X-Real-IP {remote_host}\n    }\n}\n'
-        save('Caddyfile',site(m['domain'],'remnawave:3000',rules)+(site(m['sub'],'subscription:3010') if live else ''))
+        save('Caddyfile',site(m['domain'],'remnawave:3000',rules)+(site(m['sub'],'subscription:3010') if live and m.get('sub') else ''))
     save('stack.json',json.dumps(mkstack(m,live,public),indent=2))
     compose('config','-q')
 def write_env(name,d):
@@ -125,7 +123,7 @@ def verify(m):
             url='https://'+m['domain']+'/auth/login'
             with urlopen(url,timeout=5) as r:
                 if r.status==200 and r.url==url:
-                    if m['phase']=='live':
+                    if m['phase']=='live' and m.get('sub'):
                         try: urlopen('https://'+m['sub']+'/',timeout=5).close()
                         except HTTPError as exc:
                             if exc.code not in (403,404): raise
@@ -143,31 +141,24 @@ def start(a):
     content=path.read_bytes()
     digest=hashlib.sha256(content).hexdigest()
     print('SHA256:',digest)
+    if a.action!='check':require(a.sha256.lower()==digest,'SHA256 yeki nist')
     raw,e,sub,counts,enabled=read_backup(io.BytesIO(content))
     if a.action=='check':return
-    require(a.sha256.lower()==digest,'SHA256 file-e asli ro az computeret vared kon')
-    require(not ROOT.exists() and not ROOT.is_symlink(),'Pooshe-ye ghabli mojood ast. Gozine 4 ro bezan.')
+    require(not ROOT.exists() and not ROOT.is_symlink(),'Pooshe-ye ghabli mojood ast. Az status estefade kon.')
     ip=str(ipaddress.IPv4Address(a.ip))
     d=domain(a.domain)
-    prod=a.action=='stage'
-    sd=domain(a.sub) if prod else ''
+    sd=domain(a.sub) if a.sub else ''
     require(d!=sd,'Do domain-e joda lazeme')
-    if not prod:
-        require(d not in [e.get('PANEL_DOMAIN'),e.get('FRONT_END_DOMAIN'),e.get('SUB_PUBLIC_DOMAIN')],'Domain-e asli baraye test mojaz nist')
-        dns(d,ip)
-    allow=str(ipaddress.IPv4Address(a.allow)) if not prod else ''
-    if not prod and a.shared_test:
-        require(not run('docker','ps','-aq','--filter','label=com.docker.compose.project=rwrecover')
-                and not run('docker','ps','-aq','--filter','name=rwrecover')
-                and not run('docker','network','ls','-q','--filter','name=rwrecover'),'Proje az ghabl vojood dare')
-    else:
-        require(not run('docker','ps','-aq'),'Az server-e khali estefade kon')
+    require(not sd or sub.get('REMNAWAVE_API_TOKEN'),'Token-e eshterak dar backup nist')
+    dns(d,ip)
+    require(not run('docker','ps','-aq'),'Az server-e khali estefade kon')
     require(not run('docker','volume','ls','-q','--filter','name=rwrecover'),'Volume az ghabl vojood dare')
     require(not run('ss','-Hlnt','sport = :80 or sport = :443'),'Port-haye 80 va 443 bayad azad bashan')
     require(shutil.disk_usage('/opt').free>5*1024**3,'5 GiB fazaye khali lazeme')
     run('docker','compose','version')
-    m=dict(domain=d,ip=ip,sub=sd,mode=a.action,counts=counts,enabled=enabled,allow=allow,sha256=digest)
-    for img in [PANEL,'postgres:17','valkey/valkey:8.0.2-alpine','caddy:2-alpine']+([SUB] if prod else []):
+    m=dict(domain=d,ip=ip,sub=sd,mode=a.action,counts=counts,enabled=enabled,sha256=digest)
+    for img in [PANEL,'postgres:17','valkey/valkey:8.0.2-alpine','caddy:2-alpine']+([SUB] if sd else []):
+        print('  Daryaft:',img,flush=True)
         run('docker','pull',img)
     ROOT.mkdir(mode=0o700)
     record(m,'initializing')
@@ -178,8 +169,9 @@ def start(a):
         if k.endswith('_ENABLED') and k!='HWID_DEVICE_LIMIT_ENABLED':cfg[k]='false'
     cfg.update(APP_PORT='3000',API_INSTANCES='1',DATABASE_URL='postgresql://postgres:'+pw+'@db:5432/postgres',REDIS_HOST='cache',REDIS_PORT='6379',FRONT_END_DOMAIN=d,PANEL_DOMAIN=d,SUB_PUBLIC_DOMAIN=sd or d+'/api/sub',METRICS_USER='metrics',METRICS_PASS=secrets.token_hex(24),WEBHOOK_SECRET_HEADER=secrets.token_hex(24))
     write_env('panel.env',cfg)
-    if prod:
+    if sd:
         write_env('sub.env',dict(APP_PORT='3010',REMNAWAVE_PANEL_URL='http://remnawave:3000',REMNAWAVE_API_TOKEN=sub['REMNAWAVE_API_TOKEN']))
+    print("  Bazyaabi database...",flush=True)
     config(m)
     compose('up','-d','--wait','db','cache')
     # Only import a trusted pg_dump, inside a fresh isolated database.
@@ -195,22 +187,20 @@ def start(a):
     compose('up','-d','remnawave')
     wait_panel()
     database_check(m)
-    record(m,'staged' if prod else 'test')
-    if not prod:
-        config(m,public=True)
-        compose('up','-d','proxy')
-        verify(m)
-    else: print('Panel amade ast. Port-e omoomi baz nist. Ghabl az enteghal, panel ghabli ro khamoosh kon.')
+    config(m,public=True)
+    compose('up','-d','proxy')
+    record(m,'installed')
+    verify(m)
 def main():
     os.umask(0o077)
     p=argparse.ArgumentParser(description=__doc__)
     sp=p.add_subparsers(dest='action',required=True)
-    for name in ['check','test','stage','activate','status','stop','verify']:
+    for name in ['check','install','activate','status','stop','verify']:
         x=sp.add_parser(name)
-        if name=='test':x.add_argument('--shared-test',action='store_true',help='Allow unrelated containers after checking host resources and port ownership')
-        if name in ['check','test','stage']:x.add_argument('zip')
-        if name in ['test','stage']:
-            for k in ['domain','ip','sha256','allow' if name=='test' else 'sub']:x.add_argument('--'+k,required=True)
+        if name in ['check','install']:x.add_argument('zip')
+        if name=='install':
+            x.add_argument('--sub',default='')
+            for k in ['domain','ip','sha256']:x.add_argument('--'+k,required=True)
     a=p.parse_args()
     if a.action!='check':
         require(os.name=='posix' and os.geteuid()==0,'Dastresi root lazeme')
@@ -219,7 +209,7 @@ def main():
         import fcntl
         lock=open('/run/rw-recovery.lock','w')
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    if a.action in ['check','test','stage']:return start(a)
+    if a.action in ['check','install']:return start(a)
     m=json.loads((ROOT/'state.json').read_text())
     print(m['phase'],m['domain'])
     if a.action=='stop':
@@ -227,13 +217,13 @@ def main():
         print('Servis-ha motavaqef shodan. Data pak nashod.');return
     if a.action=='status':
         print(compose('ps','-a'))
-        database_check(m,m['phase'] in ['staged','test']);return
+        database_check(m,m['phase']!='live');return
     if a.action=='verify':
-        require(m['phase'] in ['test','live'],'Site hanooz montasher nashode')
-        wait_panel();database_check(m,m['phase']=='test');verify(m);return
-    require(m['mode']=='stage' and m['phase']=='staged','Faghat panel asli dar marhale staged ghabele faal saziye')
-    for d in [m['domain'],m['sub']]:dns(d,m['ip'])
-    database_check(m);wait_panel()
+        require(m['phase'] in ['installed','live'],'Site hanooz montasher nashode')
+        wait_panel();database_check(m,m['phase']=='installed');verify(m);return
+    require(m['mode']=='install' and m['phase']=='installed','Faghat panel nasb shode ghabele faal saziye')
+    for d in filter(None,[m['domain'],m['sub']]):dns(d,m['ip'])
+    database_check(m);wait_panel();verify(m)
     print('HATMAN panel ghabli ro khamoosh kon. Backup ghadimi mitone data-ye karbarha ro avaz kone.')
     require(input('Baraye taeed benevis OLD-OFF '+m['domain']+' | Enteghal va faal kardan-e '+str(len(m['enabled']))+' nod > ')=='OLD-OFF '+m['domain'],'Laghv shod.')
     record(m,'switching')
@@ -245,14 +235,15 @@ def main():
         config(m,live=True,public=True)
         compose('up','-d','remnawave')
         wait_panel()
-        compose('up','-d','subscription','proxy')
+        if m['sub']:compose('up','-d','subscription')
+        compose('up','-d','--force-recreate','--no-deps','proxy')
         record(m,'live')
     except BaseException:
         compose('stop')
         raise
     database_check(m,False)
     verify(m)
-    print('Etesal-e nod-ha va yek eshterak-e vaghei ro check kon.')
+    print('Etesal-e nod-ha ro check kon.')
 if __name__=='__main__':
     try:main()
     except (ValueError,OSError,KeyError,zipfile.BadZipFile,EOFError) as err:

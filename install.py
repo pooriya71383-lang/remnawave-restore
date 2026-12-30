@@ -22,24 +22,12 @@ def paint(text, inverse=False):
     return f"\033[1;{code}m{text}\033[0m"
 
 def menu():
-    width = max(30, min(58, shutil.get_terminal_size().columns - 2))
-    def row(text="", inverse=False):
-        print(paint(text.ljust(width), inverse))
-    row("  poori   /   REMNAWAVE  3.4.11", True)
-    row()
-    row("  1   Barresi backup")
-    row("  2   Nasb test | Nod-ha khamoosh")
-    row("  3   Amade-sazi panel asli | Bedoone etesal")
-    row()
-    row("  4   Vaziyat-e servis-ha")
-    row("  5   Barresi HTTPS va panel")
-    row("  6   Tavaghof-e servis-ha")
-    row()
-    row("  7   Enteghal be panel asli va faal kardan-e nod-ha")
-    row("  0   Khorooj")
-    row()
-    row("  Gozine 7: Avval panel ghabli ro khamoosh kon!", True)
-    print()
+    print(paint("  poori   /   REMNAWAVE  3.4.11   ".ljust(48), True))
+    print(paint("  Nasb-e panel az backup".ljust(48)))
+    print("  Backup  >  Domain  >  Taeed  >  Nasb\n")
+
+def step(n,title):
+    print("\n"+paint(f"  {n}/4  ",True)+" "+paint(" "+title+" "))
 
 def ask(label, default=""):
     value = input(paint(label + (f" [{default}]" if default else "") + " > ")).strip()
@@ -82,51 +70,67 @@ def setup():
 def main():
     if sys.argv[1:] == ["--preview"]:
         menu()
+        step(1,"Backup")
+        print("Masir-e ZIP [/root/restore/backup.zip] > ")
         return
     if sys.version_info < (3,10) or not sys.platform.startswith("linux") or os.geteuid():
         sys.exit("Linux, root va Python 3.10+ lazeme.")
+    cmd = [sys.executable, "-I", str(ENGINE)]
+    if sys.argv[1:]:
+        if sys.argv[1:] not in (["status"],["verify"],["activate"],["stop"]):
+            sys.exit("poori.py [status | verify | activate | stop | --preview]")
+        if sys.argv[1] == "stop" and ask("Baraye tavaghof STOP benevis") != "STOP":
+            return
+        return call(*cmd,sys.argv[1])
     menu()
-    choice = ask("Shomare ro entekhab kon", "1")
-    if choice == "0":
+    if Path("/opt/rw-recovery").exists():
+        print("Nasb-e ghabli peyda shod. Chizi avaz nemishe.")
+        return call(*cmd,"status")
+    step(1,"Backup")
+    path = Path(ask("Masir-e ZIP", "/root/restore/backup.zip")).expanduser().resolve()
+    if HERE in path.parents or not path.is_file():
+        sys.exit("ZIP peyda nashod. Backup ro biroon az pooshe-ye poori bezar.")
+    if path.stat().st_size > 512*1024**2:
+        sys.exit("ZIP az 512 MiB bozorgtare.")
+    sha = ask("SHA256 file-e asli ro az computeret vared kon").lower()
+    if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+        sys.exit("SHA256 yeki nist. File ro dobare check kon.")
+    call(*cmd,"check",str(path))
+    step(2,"Domain va IP")
+    import runpy
+    engine = runpy.run_path(str(ENGINE))
+    domain = engine["domain"](ask("Domain-e panel (bedoone https)").lower())
+    conn = os.environ.get("SSH_CONNECTION","").split()
+    try:
+        addr = ipaddress.IPv4Address(conn[2])
+        default = str(addr) if addr.is_global else ""
+    except (IndexError,ValueError):
+        default = ""
+    ip = str(ipaddress.IPv4Address(ask("IPv4 omoomi server-e jadid",default)))
+    engine["dns"](domain,ip)
+    sub = ask("Domain-e eshterak (ekhtiari, Enter = faghat panel)").lower()
+    if sub:
+        engine["domain"](sub)
+        if sub == domain:
+            sys.exit("Domain-e eshterak bayad joda bashe.")
+    step(3,"Taeed")
+    print(f"  Panel      https://{domain}/auth/login\n  IP         {ip}")
+    print("  Eshterak   "+(sub+" (bad az enteghal)" if sub else "Nadarad"))
+    print("  Nod-ha     Khamoosh mimoonan")
+    if ask("Baraye nasb INSTALL benevis | Enter = laghv") != "INSTALL":
+        print("Laghv shod.")
         return
-    actions = dict(zip("1234567", "check test stage status verify stop activate".split()))
-    if choice not in actions:
-        sys.exit("Laghv shod.")
-    action = actions[choice]
-    cmd = [sys.executable, "-I", str(ENGINE), action]
-    if choice in "123":
-        path = Path(ask("Masir-e backup-e motmaen", "/root/restore/backup.zip")).resolve(strict=True)
-        if HERE in path.parents or not path.is_file():
-            sys.exit("Backup ro biroon az pooshe-ye proje bezar.")
-        cmd.append(str(path))
-        if choice != "1":
-            if Path("/opt/rw-recovery").exists():
-                sys.exit("Nasb-e ghabli peyda shod. Gozine 4 ro bezan.")
-            sha = ask("SHA256 file-e asli ro az computeret vared kon").lower()
-            if path.stat().st_size > 512*1024**2 or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
-                sys.exit("Backup bozorg-e ya SHA256 yeki nist.")
-            call(sys.executable, "-I", str(ENGINE), "check", str(path))
-            domain = ask("Domain-e panel bedoone https").lower()
-            ip = str(ipaddress.IPv4Address(ask("IPv4 omoomi server-e jadid")))
-            cmd.extend(["--domain", domain, "--ip", ip, "--sha256", sha])
-            if choice == "2":
-                client = os.environ.get("SSH_CONNECTION", "").split()
-                addr = ask("IPv4 omoomi moroorghar-e admin", client[0] if client else "")
-                cmd.extend(["--allow", str(ipaddress.IPv4Address(addr))])
-                if ask("Server-e khali: Enter | Test kenar-e container-haye dige ba manabe kafi: SHARED") == "SHARED":
-                    cmd.append("--shared-test")
-            else:
-                cmd.extend(["--sub", ask("Domain-e joda baraye eshterak").lower()])
-            print(paint(f"  poori  |  {action}  |  {domain}  |  {ip}  ", True))
-            if ask("Baraye shoroo RESTORE benevis") != "RESTORE":
-                sys.exit("Laghv shod.")
-            setup()
-    if choice == "6" and ask("Baraye tavaghof-e in proje STOP benevis") != "STOP":
-        sys.exit("Laghv shod.")
-    call(*cmd)
+    step(4,"Nasb va rah-andazi")
+    setup()
+    call(*cmd,"install",str(path),"--domain",domain,"--ip",ip,"--sha256",sha,"--sub",sub)
+    print(paint("  NASB KAMEL SHOD  ",True))
+    print(f"  https://{domain}/auth/login")
+    print("  Nod-ha khamoosh hastan. Faghat bad az khamooshi-e panel ghabli enteghal bede.")
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError, EOFError, KeyboardInterrupt) as exc:
-        sys.exit(f"Motavaqef shod: {type(exc).__name__}. Masir, meghdarha va payam-e bala ro check kon.")
+    except (OSError,ValueError) as exc:
+        sys.exit(f"Khata: {exc}")
+    except (subprocess.CalledProcessError, EOFError, KeyboardInterrupt):
+        sys.exit("Motavaqef shod. Payam-e bala ro check kon.")
